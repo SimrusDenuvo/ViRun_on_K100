@@ -150,6 +150,14 @@
   .tbtn:hover:not(:disabled) { background: rgba(255,255,255,.26); color: #fff; transform: none; }
   .tbtn.active { background: rgba(255,213,74,.7) !important; color: #000 !important; transform: scale(.94) !important; }
   .tbtn.fire { background: rgba(255,120,40,.4); }
+  .mute {
+    position: absolute; top: 68px; right: 12px; z-index: 6;
+    width: 38px; height: 38px; padding: 0; border-radius: 50%;
+    font-size: 18px; line-height: 1; text-align: center; color: #fff;
+    background: rgba(0,0,0,.45); border: 2px solid rgba(255,255,255,.6);
+    touch-action: none;
+  }
+  .mute:hover:not(:disabled) { background: rgba(0,0,0,.45); color: #fff; transform: none; }
   /* режим «на весь экран» для телефона */
   #runner.fullscreen {
     position: fixed; top: 0; left: 0;
@@ -211,7 +219,7 @@
   <!-- Бегунок -->
   <section id="runner" class="hidden">
     <canvas id="cv" width="760" height="340"></canvas>
-    <div class="hint">← → — ходить · Пробел или ↑ — прыжок · X — огонь по крысам 🐀 (в собак и кошек стрелять нельзя!)</div>
+    <button class="mute" id="muteBtn" aria-label="Звук">🔊</button>
     <div class="touch-ui" id="touchUI">
       <div class="pad pad-left">
         <button class="tbtn" data-k="left" aria-label="Влево">◀</button>
@@ -330,13 +338,18 @@
   //       rat    — крысу можно подстрелить (или прыгнуть на неё сверху)
   //       pet    — собаки и кошки: стрелять НЕЛЬЗЯ, только перепрыгивать
   const TYPES = {
-    poop:   { emoji: "💩", w: 38, h: 38, kind: "static" },
-    toilet: { emoji: "🚽", w: 46, h: 48, kind: "static" },
-    box:    { emoji: "📦", w: 48, h: 46, kind: "static" },
-    ladder: { emoji: "🪜", w: 40, h: 64, kind: "static" },
-    rat:    { emoji: "🐀", w: 38, h: 30, kind: "rat", spd: 1.4 },
-    dog:    { emoji: "🐕", w: 52, h: 46, kind: "pet", spd: 1.8 },
-    cat:    { emoji: "🐈", w: 44, h: 40, kind: "pet", spd: 1.0 }
+    poop:    { emoji: "💩", w: 38, h: 38, kind: "static" },
+    toilet:  { emoji: "🚽", w: 46, h: 48, kind: "static" },
+    box:     { emoji: "📦", w: 48, h: 46, kind: "static", box: true },   // внутри бывает жизнь
+    ladder:  { emoji: "🪜", w: 40, h: 64, kind: "static" },
+    rock:    { emoji: "🪨", w: 40, h: 34, kind: "static" },
+    barrier: { emoji: "🚧", w: 52, h: 44, kind: "static" },
+    cart:    { emoji: "🛒", w: 48, h: 46, kind: "static" },
+    bin:     { emoji: "🗑️", w: 40, h: 48, kind: "static" },
+    wall:    { emoji: "🧱", w: 46, h: 56, kind: "static", hp: 2 },       // кирпичи: два выстрела
+    rat:     { emoji: "🐀", w: 38, h: 30, kind: "rat", spd: 1.4 },
+    dog:     { emoji: "🐕", w: 52, h: 46, kind: "pet", spd: 1.8 },
+    cat:     { emoji: "🐈", w: 44, h: 40, kind: "pet", spd: 1.0 }
   };
  
   // ---------- погода и время суток ----------
@@ -380,30 +393,80 @@
  
   let state = "ready"; // ready | countdown | running | dead | win
   let ctdn = 0, deadT = 0;
-  let player, obstacles, bullets, particles, dist, score, lastTime, raf;
+  let player, obstacles, bullets, particles, pickups, dist, score, lastTime, raf;
+  let coins = 0, starT = 0, powerT = 0;
+  const MAX_HP = 5;
   let toastText = "", toastT = 0;
   const input = { left: false, right: false, jump: false, fire: false };
  
   function toast(t) { toastText = t; toastT = 150; }
  
+  // ---------- звуки (синтез, без файлов) ----------
+  let AC = null, muted = false;
+  function audioInit() {
+    try {
+      if (!AC) AC = new (window.AudioContext || window.webkitAudioContext)();
+      if (AC.state === "suspended") AC.resume();
+    } catch (e) {}
+  }
+  function beep(freq, dur, type, vol, slide) {
+    if (muted || !AC) return;
+    try {
+      const o = AC.createOscillator(), g = AC.createGain(), t0 = AC.currentTime;
+      o.type = type || "square";
+      o.frequency.setValueAtTime(freq, t0);
+      if (slide) o.frequency.linearRampToValueAtTime(Math.max(40, freq + slide), t0 + dur);
+      g.gain.setValueAtTime(vol || 0.05, t0);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+      o.connect(g); g.connect(AC.destination);
+      o.start(t0); o.stop(t0 + dur);
+    } catch (e) {}
+  }
+  const seq = (notes, step, type, vol) => notes.forEach((f, i) => setTimeout(() => beep(f, step * 1.4, type, vol), i * step * 1000));
+  const sfx = {
+    jump:  () => beep(330, 0.18, "square", 0.045, 330),
+    shoot: () => beep(760, 0.1, "sawtooth", 0.035, -480),
+    coin:  () => seq([988, 1319], 0.07, "square", 0.045),
+    hurt:  () => beep(200, 0.35, "sawtooth", 0.07, -140),
+    smash: () => beep(140, 0.16, "square", 0.06, -80),
+    life:  () => seq([523, 659, 784], 0.09, "triangle", 0.07),
+    power: () => seq([523, 659, 784, 1047], 0.08, "square", 0.05),
+    win:   () => seq([523, 659, 784, 659, 784, 1047], 0.14, "square", 0.05)
+  };
+ 
   function resetRun() {
     player = { wx: 70, x: 48, y: GROUND, vy: 0, onGround: true, face: 1, moving: false, anim: 0, hp: 3, inv: 0, shootCd: 0 };
-    obstacles = []; bullets = []; particles = [];
+    obstacles = []; bullets = []; particles = []; pickups = [];
+    coins = 0; starT = 0; powerT = 0;
     dist = 0;
     score = 0;
     curPhase = -1;
-    // расставляем препятствия по всей дороге (большие просветы — лёгкий уровень)
-    let x = 800;
+    // препятствия по всей дороге (большие просветы — лёгкий уровень)
+    const statics = [TYPES.poop, TYPES.toilet, TYPES.box, TYPES.box, TYPES.ladder, TYPES.rock, TYPES.barrier, TYPES.cart, TYPES.bin, TYPES.wall];
+    let x = 780;
     while (x < FINISH_DIST - 700) {
       const r = Math.random();
       let t;
-      if (r < 0.26) t = TYPES.rat;
-      else if (r < 0.38) t = TYPES.dog;
-      else if (r < 0.50) t = TYPES.cat;
-      else t = [TYPES.poop, TYPES.toilet, TYPES.box, TYPES.ladder][Math.floor(Math.random() * 4)];
-      obstacles.push({ ...t, wx: x, dead: false });
-      x += 360 + Math.random() * 260;
+      if (r < 0.24) t = TYPES.rat;
+      else if (r < 0.35) t = TYPES.dog;
+      else if (r < 0.46) t = TYPES.cat;
+      else t = statics[Math.floor(Math.random() * statics.length)];
+      const o = { ...t, wx: x, dead: false, hp: t.hp || 1, flash: 0 };
+      obstacles.push(o);
+      if (Math.random() < 0.6) {                      // дуга монет над препятствием — приглашение прыгнуть
+        const cx = x + t.w / 2;
+        pickups.push({ wx: cx - 34, y: GROUND - 62, type: "coin" },
+                     { wx: cx,      y: GROUND - 96, type: "coin" },
+                     { wx: cx + 34, y: GROUND - 62, type: "coin" });
+      }
+      x += 320 + Math.random() * 230;
+      if (Math.random() < 0.3) {                      // ряд монет на дороге
+        for (let k = 0; k < 4; k++) pickups.push({ wx: x - 150 + k * 28, y: GROUND - 40, type: "coin" });
+      }
     }
+    // бонусы: звёзды и мощный огонь
+    for (const wxs of [3200, 6600, 9400]) pickups.push({ wx: wxs, y: GROUND - 42, type: "star" });
+    for (const wxs of [1900, 5000, 8000, 10600]) pickups.push({ wx: wxs, y: GROUND - 42, type: "power" });
   }
  
   function burst(wx, y, colors) {
@@ -413,10 +476,42 @@
     }
   }
  
+  function destroyObstacle(o) {
+    if (o.dead) return;
+    o.dead = true;
+    sfx.smash();
+    const cols = o.kind === "rat" ? ["#8d8d8d", "#ffb3b3", "#fff"]
+               : o.box ? ["#d9a066", "#b5793a", "#fff3b0"] : ["#ffb300", "#ff7043", "#fff3b0"];
+    burst(o.wx + o.w / 2, GROUND - o.h / 2, cols);
+    if (o.box) {
+      if (Math.random() < 0.5) {
+        pickups.push({ wx: o.wx + o.w / 2, y: GROUND - 44, type: "heart" });
+        toast("📦 В коробке была жизнь!");
+      } else {
+        toast("📦 Пусто…");
+      }
+    }
+  }
+ 
+  function collect(pk) {
+    pk.got = true;
+    if (pk.type === "coin") {
+      coins++; sfx.coin();
+      if (coins % 20 === 0) { player.hp = Math.min(MAX_HP, player.hp + 1); toast("🪙 20 монет — +1 ❤️"); sfx.life(); }
+    } else if (pk.type === "heart") {
+      player.hp = Math.min(MAX_HP, player.hp + 1); toast("+1 ❤️"); sfx.life();
+    } else if (pk.type === "star") {
+      starT = 420; toast("⭐ Неуязвимость!"); sfx.power();
+    } else if (pk.type === "power") {
+      powerT = 600; toast("⚡ Мощный огонь!"); sfx.power();
+    }
+  }
+ 
   function hurt(knock) {
-    if (player.inv > 0 || state !== "running") return;
+    if (player.inv > 0 || starT > 0 || state !== "running") return;
     player.hp--;
     player.inv = 110;
+    sfx.hurt();
     if (knock) {
       player.wx -= 46;
       player.vy = -7;
@@ -446,9 +541,11 @@
     player.wx = Math.max(dist + 40, Math.min(FINISH_DIST + 130, player.wx));
     if (player.moving && player.onGround) player.anim += 0.4 * dt;
     if (player.inv > 0) player.inv -= dt;
+    if (starT > 0) starT -= dt;
+    if (powerT > 0) powerT -= dt;
  
     // прыжок
-    if (input.jump && player.onGround) { player.vy = -12.5; player.onGround = false; }
+    if (input.jump && player.onGround) { player.vy = -12.5; player.onGround = false; sfx.jump(); }
     player.vy += 0.6 * dt;
     player.y += player.vy * dt;
     if (player.y >= GROUND) { player.y = GROUND; player.vy = 0; player.onGround = true; }
@@ -459,16 +556,19 @@
     player.x = player.wx - 22 - dist;
     score = Math.min(WIN_SCORE, Math.floor(player.wx / PX_PER_HOUSE));
  
-    // стрельба
+    // стрельба (с бонусом ⚡ быстрее и пробивает препятствия)
     if (player.shootCd > 0) player.shootCd -= dt;
-    if (input.fire && player.shootCd <= 0 && bullets.length < 3) {
-      bullets.push({ wx: player.wx + player.face * 30, y: player.y - 26, vx: player.face * 9, life: 80 });
-      player.shootCd = 16;
+    const big = powerT > 0;
+    if (input.fire && player.shootCd <= 0 && bullets.length < (big ? 5 : 3)) {
+      bullets.push({ wx: player.wx + player.face * 30, y: player.y - 26, vx: player.face * (big ? 11 : 9), life: 80, big });
+      player.shootCd = big ? 7 : 16;
+      sfx.shoot();
     }
  
     // животные и крысы идут навстречу
     for (const o of obstacles) {
       if (o.dead) continue;
+      if (o.flash > 0) o.flash -= dt;
       if (o.spd && o.wx - dist < W + 40) o.wx -= o.spd * dt;
     }
  
@@ -477,15 +577,17 @@
       b.wx += b.vx * dt;
       b.life -= dt;
       for (const o of obstacles) {
-        if (o.dead || b.life <= 0) continue;
+        if (o.dead || b.life <= 0 || o.lastBullet === b) continue;
         if (b.wx > o.wx + 2 && b.wx < o.wx + o.w - 2 && b.y > GROUND - o.h - 6 && b.y < GROUND + 6) {
-          b.life = 0;
           if (o.kind === "pet") {
+            b.life = 0;
             toast("🐾 В собак и кошек стрелять нельзя!");
             hurt(false);
           } else {
-            o.dead = true;
-            burst(o.wx + o.w / 2, GROUND - o.h / 2, o.kind === "rat" ? ["#8d8d8d", "#ffb3b3", "#fff"] : ["#ffb300", "#ff7043", "#fff3b0"]);
+            o.lastBullet = b;
+            o.hp -= b.big ? 2 : 1;
+            if (o.hp <= 0) destroyObstacle(o); else { o.flash = 10; sfx.smash(); }
+            if (!b.big) b.life = 0;
           }
         }
       }
@@ -493,28 +595,37 @@
     bullets = bullets.filter(b => b.life > 0 && b.wx > dist - 40 && b.wx < dist + W + 40);
  
     // столкновения игрока
-    if (player.inv <= 0) {
+    if (player.inv <= 0 || starT > 0) {
       const pl = player.wx - 17, pr = player.wx + 17, pTop = player.y - 70, pBot = player.y - 4;
       for (const o of obstacles) {
         if (o.dead) continue;
         const ol = o.wx + 8, or = o.wx + o.w - 8, oTop = GROUND - o.h + 8;
         if (pr > ol && pl < or && pBot > oTop && pTop < GROUND) {
-          if (o.kind === "rat" && player.vy > 0 && player.y - 4 <= oTop + 16) {
-            o.dead = true;                         // прыжок сверху на крысу
+          if (starT > 0) {
+            if (o.kind !== "pet") destroyObstacle(o);   // со звездой всё сметаем, кроме животных
+          } else if (o.kind === "rat" && player.vy > 0 && player.y - 4 <= oTop + 16) {
+            destroyObstacle(o);                          // прыжок сверху на крысу
             player.vy = -8;
-            burst(o.wx + o.w / 2, GROUND - 12, ["#8d8d8d", "#ffb3b3", "#fff"]);
           } else {
             hurt(true);
+            break;
           }
-          break;
         }
       }
     }
  
+    // бонусы
+    for (const pk of pickups) {
+      if (pk.got) continue;
+      const dx = pk.wx - player.wx, dy = pk.y - (player.y - 40);
+      if (dx * dx + dy * dy < 40 * 40) collect(pk);
+    }
+    pickups = pickups.filter(pk => !pk.got && pk.wx > dist - 100);
+ 
     // частицы
     for (const q of particles) { q.wx += q.vx * dt; q.y += q.vy * dt; q.vy += 0.4 * dt; q.life -= dt; }
     particles = particles.filter(q => q.life > 0);
-    obstacles = obstacles.filter(o => !o.dead ? o.wx > dist - 160 : o.wx > dist - 160);
+    obstacles = obstacles.filter(o => o.wx > dist - 160);
  
     if (state === "running" && player.wx >= FINISH_DIST + 100) {
       player.wx = FINISH_DIST + 100;
@@ -778,6 +889,14 @@
     ctx.save();
     if (player.inv > 0 && Math.floor(tick / 4) % 2) ctx.globalAlpha = 0.4;   // мигаем после удара
     ctx.translate(cx, 0); ctx.scale(player.face, 1); ctx.translate(-cx, 0);
+    if (starT > 0 && !(starT < 120 && Math.floor(tick / 6) % 2)) {   // сияние звезды
+      const pulse = 0.5 + 0.5 * Math.sin(tick * 0.3);
+      const g = ctx.createRadialGradient(cx, by - 60, 10, cx, by - 60, 82);
+      g.addColorStop(0, "rgba(255,235,120," + (0.55 + 0.2 * pulse) + ")");
+      g.addColorStop(1, "rgba(255,200,40,0)");
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(cx, by - 60, 82, 0, Math.PI * 2); ctx.fill();
+    }
     const RED = "#d94a3d", RED_D = "#a8322a", SKIN = "#e8b48c";
  
     // тень
@@ -820,8 +939,14 @@
     ctx.fillStyle = "#555"; ctx.strokeStyle = OUTLINE; ctx.lineWidth = 2.5;
     ctx.beginPath(); ctx.rect(a2x + 2, a2y - 6, 17, 8); ctx.fill(); ctx.stroke();
     ctx.fillStyle = "#ff7043"; ctx.fillRect(a2x + 16, a2y - 4, 4, 4);
+    if (powerT > 0) {
+      ctx.fillStyle = "rgba(255,140,40,.55)";
+      ctx.beginPath(); ctx.arc(a2x + 19, a2y - 2, 9 + Math.sin(tick * 0.5) * 2, 0, Math.PI * 2); ctx.fill();
+    }
     ctx.restore();
   }
+ 
+  const PICK_EMOJI = { coin: ["🪙", 20], heart: ["❤️", 28], star: ["⭐", 30], power: ["⚡", 30] };
  
   function drawObstacles() {
     ctx.textAlign = "left";
@@ -830,23 +955,41 @@
       if (o.dead) continue;
       const sx = o.wx - dist;
       if (sx < -80 || sx > W + 80) continue;
+      if (o.flash > 0) ctx.globalAlpha = (Math.floor(o.flash / 2) % 2) ? 0.45 : 1;   // мигает при попадании
       ctx.font = o.h + "px serif";
       ctx.fillText(o.emoji, sx, GROUND + 6);
-      if (o.kind === "pet") {                       // маленькое сердечко: «не трогать»
-        ctx.font = "16px serif";
-        ctx.fillText("❤️", sx + o.w / 2 - 8, GROUND - o.h - 2);
+      ctx.globalAlpha = 1;
+    }
+ 
+    // бонусы
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const pk of pickups) {
+      const sx = pk.wx - dist;
+      if (sx < -40 || sx > W + 40) continue;
+      const [em, size] = PICK_EMOJI[pk.type];
+      const bob = Math.sin(tick * 0.08 + pk.wx * 0.05) * 4;
+      if (pk.type === "star" || pk.type === "power") {            // сияние вокруг редких бонусов
+        const g = ctx.createRadialGradient(sx, pk.y + bob, 4, sx, pk.y + bob, 28);
+        g.addColorStop(0, pk.type === "star" ? "rgba(255,235,120,.6)" : "rgba(255,170,60,.55)");
+        g.addColorStop(1, "rgba(255,200,60,0)");
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(sx, pk.y + bob, 28, 0, Math.PI * 2); ctx.fill();
       }
+      ctx.font = size + "px serif";
+      ctx.fillText(em, sx, pk.y + bob);
     }
     ctx.textBaseline = "alphabetic";
  
     for (const b of bullets) {                      // огненные шарики
       const sx = b.wx - dist;
-      const g = ctx.createRadialGradient(sx, b.y, 1, sx, b.y, 10);
+      const r = b.big ? 14 : 10;
+      const g = ctx.createRadialGradient(sx, b.y, 1, sx, b.y, r);
       g.addColorStop(0, "rgba(255,250,200,1)");
-      g.addColorStop(0.5, "rgba(255,160,40,.95)");
+      g.addColorStop(0.5, b.big ? "rgba(255,90,40,.95)" : "rgba(255,160,40,.95)");
       g.addColorStop(1, "rgba(255,80,0,0)");
       ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(sx, b.y, 10, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx, b.y, r, 0, Math.PI * 2); ctx.fill();
     }
     for (const q of particles) {                    // осколки
       ctx.globalAlpha = Math.max(0, q.life / 32);
@@ -864,11 +1007,26 @@
     ctx.textAlign = "center";
     ctx.fillText("Дом №" + score + " из " + WIN_SCORE, W - 105, 38);
  
-    ctx.fillStyle = "rgba(0,0,0,.55)";                           // сердечки
-    ctx.fillRect(10, 10, 112, 40);
+    const slots = Math.max(3, player.hp);                        // сердечки
+    ctx.fillStyle = "rgba(0,0,0,.55)";
+    ctx.fillRect(10, 10, 12 + slots * 34, 40);
     ctx.font = "24px serif";
     ctx.textAlign = "left";
-    for (let i = 0; i < 3; i++) ctx.fillText(i < player.hp ? "❤️" : "🖤", 16 + i * 34, 38);
+    for (let i = 0; i < slots; i++) ctx.fillText(i < player.hp ? "❤️" : "🖤", 16 + i * 34, 38);
+ 
+    let x = 10;                                                   // монеты и активные бонусы
+    const chip = (txt, w) => {
+      ctx.fillStyle = "rgba(0,0,0,.55)";
+      ctx.fillRect(x, 56, w, 30);
+      ctx.fillStyle = "#fff";
+      ctx.font = "bold 17px Arial";
+      ctx.textAlign = "left";
+      ctx.fillText(txt, x + 8, 77);
+      x += w + 6;
+    };
+    chip("🪙 " + coins, 66);
+    if (starT > 0) chip("⭐ " + Math.ceil(starT / 60) + "с", 62);
+    if (powerT > 0) chip("⚡ " + Math.ceil(powerT / 60) + "с", 62);
   }
  
   function drawToast() {
@@ -919,10 +1077,11 @@
     drawBanner();
     drawToast();
  
-    if (state === "countdown") overlay(["Старт через " + Math.max(1, Math.ceil(ctdn / 60)) + "…", IS_TOUCH ? "◀ ▶ ходить · ⬆ прыжок · 🔥 огонь по крысам" : "← → ходить · Пробел прыжок · X огонь по крысам"]);
+    if (state === "countdown") overlay(["Старт через " + Math.max(1, Math.ceil(ctdn / 60)) + "…", IS_TOUCH ? "" : "← →   Пробел   X"]);
     if (state === "dead") overlay(["Кек, врезался! Подумай еще раз", "Возвращаем на этап «" + PHASES[Math.min(4, Math.floor(player.wx / (PX_PER_HOUSE * PHASE_LEN)))].name + "»"]);
  
     if (state === "win") {
+      sfx.win();
       overlay(["Добежал до Куйбышева, 100! 🎉", "Сейчас будет подарок..."]);
       cancelAnimationFrame(raf);
       setTimeout(() => {
@@ -988,6 +1147,7 @@
   window.addEventListener("orientationchange", () => { setTimeout(layoutRunner, 100); setTimeout(layoutRunner, 400); });
  
   $("runStartBtn").onclick = () => {
+    audioInit();
     $("runIntro").classList.add("hidden");
     $("runner").classList.remove("hidden");
     if (USE_FULLSCREEN) enterFullscreen();
@@ -1019,6 +1179,10 @@
     input[k] = false;
   });
   window.addEventListener("blur", () => { for (const k in input) input[k] = false; });
+ 
+  function toggleMute() { muted = !muted; $("muteBtn").textContent = muted ? "🔇" : "🔊"; }
+  $("muteBtn").addEventListener("pointerdown", e => { e.preventDefault(); toggleMute(); });
+  document.addEventListener("keydown", e => { if (e.code === "KeyM" && runnerVisible()) toggleMute(); });
  
   // ---- управление: экранные кнопки (мультитач) ----
   document.querySelectorAll(".tbtn").forEach(btn => {
