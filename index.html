@@ -159,6 +159,10 @@
     touch-action: none;
   }
   .pausebtn { right: 56px; }
+  .pick-title { margin-top: 22px; color: #9fa8ff; font-size: 15px; }
+  .pick { display: flex; flex-wrap: wrap; gap: 8px; justify-content: center; margin-top: 8px; max-width: 560px; margin-left: auto; margin-right: auto; }
+  .pickbtn { padding: 10px 14px; font-size: 15px; border-radius: 12px; border: 2px solid rgba(255,255,255,.35); background: rgba(255,255,255,.1); color: #fff; cursor: pointer; }
+  .pickbtn.cur { background: #ffd54a; color: #1a1a1a; border-color: #ffd54a; font-weight: bold; }
   .mute:hover:not(:disabled) { background: rgba(0,0,0,.45); color: #fff; transform: none; }
   /* режим «на весь экран» для телефона */
   #runner.fullscreen {
@@ -214,6 +218,8 @@
     <h1 id="introTitle">Теперь финальный этап!</h1>
     <div class="panel" id="introText"></div>
     <button class="main-btn" id="runStartBtn">Бежим!</button>
+    <div class="pick-title">Выбор миссии</div>
+    <div class="pick" id="missionPick"></div>
   </section>
 
   <!-- Бегунок -->
@@ -2309,7 +2315,7 @@
   }
 
   // ---------- фоновая музыка: Krapiva Jazz — Новый год ----------
-  const MUSIC_SRC = "music.mp3", CHASE_SRC = "chase.mp3";
+  const TRACKS = { run: "go.mp3", highway: "road.mp3", chase: "chase.mp3", hill: "music.mp3" };   // трек на каждую миссию
   let musEl = null, musSrc = "", paused = false;
   function updateMusic() {
     if (!musEl) return;
@@ -2317,7 +2323,7 @@
     else { const pr = musEl.play(); if (pr && pr.catch) pr.catch(() => {}); }
   }
   function startMusic() {
-    const src = M.type === "chase" ? CHASE_SRC : MUSIC_SRC;      // в погоне свой трек
+    const src = TRACKS[M.type];
     if (musEl && musSrc === src) { updateMusic(); return; }
     stopMusic();
     try { musEl = new Audio(src); musSrc = src; musEl.loop = true; musEl.volume = 0.45; updateMusic(); } catch (e) {}
@@ -2415,12 +2421,25 @@
       text.innerHTML = "<b>Побег от военкомата из Режа</b>";
       btn.textContent = "Бежим!";
     } else {
-      logo.textContent = "🚙";
+      logo.textContent = "🚗";
       title.textContent = "Миссия 4";
       text.innerHTML = "<b>Семейная поездка домой</b>";
       btn.textContent = "Поехали!";
     }
+    renderPick(i);
     $("runIntro").classList.remove("hidden");
+  }
+  const PICK_NAMES = ["1. Поход до магазина", "2. Едем по трассе в Реж", "3. Побег от военкомата из Режа", "4. Семейная поездка домой"];
+  function renderPick(cur) {
+    const box = $("missionPick");
+    box.innerHTML = "";
+    PICK_NAMES.forEach((n, k) => {
+      const b = document.createElement("button");
+      b.className = "pickbtn" + (k === cur ? " cur" : "");
+      b.textContent = n;
+      b.onclick = () => showMissionIntro(k);
+      box.appendChild(b);
+    });
   }
 
   const IS_TOUCH = ("ontouchstart" in window) || (navigator.maxTouchPoints > 0) ||
