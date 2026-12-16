@@ -2309,18 +2309,20 @@
   }
 
   // ---------- фоновая музыка: Krapiva Jazz — Новый год ----------
-  const MUSIC_SRC = "music.mp3";
-  let musEl = null, paused = false;
+  const MUSIC_SRC = "music.mp3", CHASE_SRC = "chase.mp3";
+  let musEl = null, musSrc = "", paused = false;
   function updateMusic() {
     if (!musEl) return;
     if (muted || paused) musEl.pause();
     else { const pr = musEl.play(); if (pr && pr.catch) pr.catch(() => {}); }
   }
   function startMusic() {
-    if (musEl) { updateMusic(); return; }
-    try { musEl = new Audio(MUSIC_SRC); musEl.loop = true; musEl.volume = 0.45; updateMusic(); } catch (e) {}
+    const src = M.type === "chase" ? CHASE_SRC : MUSIC_SRC;      // в погоне свой трек
+    if (musEl && musSrc === src) { updateMusic(); return; }
+    stopMusic();
+    try { musEl = new Audio(src); musSrc = src; musEl.loop = true; musEl.volume = 0.45; updateMusic(); } catch (e) {}
   }
-  function stopMusic() { if (musEl) { musEl.pause(); musEl = null; } }
+  function stopMusic() { if (musEl) { musEl.pause(); musEl = null; musSrc = ""; } }
 
   // ---------- пауза ----------
   function setPause(v) {
