@@ -299,7 +299,7 @@
     { type: "run",     label: "Миссия 1", h0: 0,  h1: 40,  len: 16000, house: "#7fa8c9", done: "Поход до магазина пройден! 🎉" },
     { type: "highway", label: "Миссия 2", h0: 40, h1: 40, len: 6700,  house: "#7fa8c9", done: "Доехали до Режа! 🎉" },
     { type: "chase",   label: "Миссия 3", h0: 40, h1: 70,  len: 9500,  house: "#9a9f6a", done: "Убежали от военкомата! 🎉" },
-    { type: "hill",    label: "Миссия 4", h0: 70, h1: 100, len: 16000, house: "#d98b5f", done: "" }
+    { type: "hill",    label: "Миссия 4", h0: 70, h1: 100, len: 22000, house: "#d98b5f", done: "" }
   ];
   let mi = 0, M = MISSIONS[0];
   let PX_PER_HOUSE = 200, FINISH_DIST = 11000, HOUSE0 = 0;
@@ -1984,18 +1984,18 @@
   // =====================================================================
   //   МИССИЯ 3: «Семейная поездка» — как Hill Climb Racing
   // =====================================================================
-  const HC = { g: 0.32, K: 0.032, D: 0.16, E: 0.09, ROLL: 0.02, I: 1400, R: 15, AIR: 0.0016 };
+  const HC = { g: 0.35, K: 0.032, D: 0.16, E: 0.14, ROLL: 0.021, I: 1400, R: 15, AIR: 0.0045 };
   const HC_WHEELS = [{ lx: -36, ly: 16 }, { lx: 36, ly: 16 }];     // задняя и передняя оси
-  const HC_RAMPS = [2300, 3900, 5500, 7100, 8700, 10100, 11600, 13100];
+  const HC_RAMPS = [1900, 3200, 4500, 5800, 7100, 8400, 9700, 11000, 12300, 13600, 14900, 16200, 17500, 18800, 20100];   // трамплины
   let hc = null;
 
   function terrainY(x) {
-    const ramp = 0.35 + 0.65 * Math.min(1, x / 7000);
+    const ramp = 0.5 + 0.6 * Math.min(1, x / 9000);
     const flat = smooth((x - 380) / 450);
     const fin = 1 - smooth((x - (FINISH_DIST - 1100)) / 700);
     const f = flat * fin;
-    let y = ramp * (48 * Math.sin(x * 0.0036) + 26 * Math.sin(x * 0.0095 + 1.2) + 8 * Math.sin(x * 0.022 + 0.5));
-    for (const r of HC_RAMPS) { const d = (x - r) / 120; if (d > -3 && d < 3) y += 46 * Math.exp(-d * d); }
+    let y = ramp * (60 * Math.sin(x * 0.0036) + 30 * Math.sin(x * 0.0092 + 1.2) + 9 * Math.sin(x * 0.022 + 0.5));
+    for (let i = 0; i < HC_RAMPS.length; i++) { const r = HC_RAMPS[i], big = i % 4 === 3; const d = (x - r) / (x < r ? 150 : (big ? 85 : 95)); if (d > -3 && d < 3) y += (big ? 125 : 95) * Math.exp(-d * d); }   // пологий разгон и резкий обрыв — полёт
     return -f * y;
   }
 
@@ -2008,7 +2008,7 @@
       const grp = Math.floor(x / 62);
       if (hash1(grp * 0.37) < 0.3) for (let k = 0; k < 6; k++) { const cx = x + k * 34; hc.items.push({ x: cx, off: 52 + Math.sin(k / 5 * Math.PI) * 20, type: "coin", got: false }); }
     }
-    for (let x = 1300; x < FINISH_DIST - 700; x += 1500) hc.items.push({ x, off: 40, type: "fuel", got: false });
+    for (let x = 1300; x < FINISH_DIST - 700; x += 2200) hc.items.push({ x, off: 40, type: "fuel", got: false });
     for (const f of [0.35, 0.7]) hc.items.push({ x: Math.round(FINISH_DIST * f), off: 40, type: "heart", got: false });
     hc.cam.x = 0; hc.cam.y = hc.car.y - 190;
   }
@@ -2076,14 +2076,28 @@
         ax += F * nx; ay += F * ny; aw += rx * (F * ny) - ry * (F * nx);
       }
     }
+    if (contacts > 0 && hc.wasAir > 25) {                // приземление: считаем сальто и проверяем, на что сели
+      const slope = Math.atan2(terrainY(c.x + 30) - terrainY(c.x - 30), 60);
+      const TAU = Math.PI * 2;
+      const da = (((c.a - slope) % TAU) + 3 * Math.PI) % TAU - Math.PI;
+      if (Math.abs(da) > 1.2) hc.crash = "Приземлились на крышу! Подумай еще раз";
+      else if (Math.abs(hc.rot) > 5.4) {
+        const n = Math.round(Math.abs(hc.rot) / TAU);
+        if (n > 0) { coins += 5 * n; hc.flipMsg = (hc.rot < 0 ? "Сальто назад! " : "Сальто вперёд! ") + (n > 1 ? "x" + n + " " : "") + "+" + 5 * n + " 🪙"; sfx.life(); }
+      }
+    }
+    if (contacts > 0) { hc.wasAir = 0; hc.rot = 0; }
+    if (contacts === 0) ay -= HC.g - 0.26;               // в полёте гравитация слабее — дольше висим, можно крутить сальто
     if (contacts === 0) {
+      hc.wasAir = (hc.wasAir || 0) + h; hc.rot = (hc.rot || 0) + c.w * h;
       if (hc.gas) c.w -= HC.AIR * h;                    // газ в воздухе — нос вверх
       if (hc.brake) c.w += HC.AIR * h;
       hc.airT += h;
     } else hc.airT = 0;
+    if (contacts > 0) { if (hc.gas && hc.fuel > 0) c.w -= 0.0016 * h; if (hc.brake) c.w += 0.0011 * h; }   // реакция двигателя: на газу нос задирается
     c.vx += ax * h; c.vy += ay * h; c.w += aw / HC.I * h;
     c.w *= 1 - 0.006 * h;
-    c.w = Math.max(-0.09, Math.min(0.09, c.w));
+    c.w = Math.max(-0.16, Math.min(0.16, c.w));
     c.x += c.vx * h; c.y += c.vy * h; c.a += c.w * h;
     hc.spin += (contacts ? c.vx : c.vx * 0.9) / HC.R * h;
     // голова водителя касается земли — переворот
@@ -2096,10 +2110,11 @@
     const c = hc.car;
     hc.gas = !!(input.right || input.jump);
     hc.brake = !!(input.left || input.down);
-    if (hc.fuel > 0) hc.fuel -= (hc.gas ? 0.045 : 0.012) * dt;
+    if (hc.fuel > 0) hc.fuel -= (hc.gas ? 0.05 : 0.014) * dt;
     const steps = Math.max(1, Math.ceil(dt * 2));
     for (let i = 0; i < steps && !hc.crash; i++) hcStep(dt / steps);
     if (hc.crash) { const m = hc.crash; hcCrash(m); return; }
+    if (hc.flipMsg) { toast("🤸 " + hc.flipMsg); hc.flipMsg = ""; }
     if (c.x < 40) { c.x = 40; c.vx = Math.max(0, c.vx); }
     player.wx = c.x;
     score = Math.min(M.h1, Math.max(HOUSE0 + 1, HOUSE0 + Math.floor(c.x / PX_PER_HOUSE)));
